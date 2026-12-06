@@ -471,7 +471,7 @@ function pickWithPriority(candidates, ch, kind, dayOfYear, data) {
 // 子どもの閲覧（TodayPlanCard）とお母さんの採点（KanjiTab）が端末をまたいでも同じ10問になる。
 // 2026-06-06: 未完了かつ「練習日（addedDate）が今日以前」になった漢字だけをテスト対象とする。
 // addedDate 未設定の旧データは常に対象（後方互換）。td/addedDate はともに "YYYY-MM-DD" で辞書順＝時系列。
-function isKanjiDue(k, td) { return !k.completed && (!k.addedDate || k.addedDate <= td); }
+function isKanjiDue(k, td) { return !k.completed && (!k.addedDate || k.addedDate <= td) && (!k.due || k.due <= td); } // 2026-12-06 due（次に出す日）を追加：正解した苦手語は数日休ませて毎日は出さない
 function kanjiDailyQueue(list, seedStr) {
   var pool = (list || []).filter(function (k) { return isKanjiDue(k, seedStr) && k.reading && k.reading.trim(); });
   var h = 2166136261;
@@ -483,7 +483,14 @@ function kanjiDailyQueue(list, seedStr) {
   var rest = pool.filter(function (k) { return !(k.addedDate && k.addedDate > freshCut); });
   fresh.sort(function (a, b) { return a.addedDate < b.addedDate ? 1 : (a.addedDate > b.addedDate ? -1 : 0); });
   for (var j = rest.length - 1; j > 0; j--) { var r = Math.floor(rand() * (j + 1)); var tmp = rest[j]; rest[j] = rest[r]; rest[r] = tmp; }
-  return fresh.concat(rest).slice(0, 10);
+  // 2026-12-06 同じ日に同じ漢字を2回書かせない：すでに使った漢字を含む語はスキップ
+  var merged = fresh.concat(rest), usedKD = {}, outKD = [];
+  for (var mi = 0; mi < merged.length && outKD.length < 10; mi++) {
+    var ksKD = wordKanji(merged[mi].kanji || "");
+    if (ksKD.length) { var clashKD = false; for (var zi = 0; zi < ksKD.length; zi++) { if (usedKD[ksKD[zi]]) { clashKD = true; break; } } if (clashKD) continue; ksKD.forEach(function (c) { usedKD[c] = 1; }); }
+    outKD.push(merged[mi]);
+  }
+  return outKD;
 }
 // ===== 既習漢字 定着SRS（2026-09-04 新設）=====
 var KANJI_CORPUS = {}; // {grade:{char:[{word,reading,type}]}} Supabaseのkanji_wordsから読み込み
@@ -512,6 +519,12 @@ function srsPick(arr, seedStr) { if (!arr || !arr.length) return null; var h = 2
 function srsSettings(d, chId) { var def = { on: true, dailyCap: 10, newPerDay: (chId === "yuzuki" ? 3 : 5), mixPrior: true, noteOn: true, notePerDay: (chId === "yuzuki" ? 5 : 7) }; var s = (d.kanjiSettings && d.kanjiSettings[chId]) || {}; return Object.assign({}, def, s); }
 function srsCurGrade(ch) { return gradeAllowed(ch) + 1; }
 function srsPriorGrades(ch) { var a = []; for (var g = 1; g <= gradeAllowed(ch); g++) a.push(g); return a; }
+// 2026-12-06 その子の現学年より上（＝未習）の漢字を語の中から拾う。KANJI_GRADEに無い字（中学等）は判定不能として未習扱いにしない（橙吾の中1字を誤ってブロックしないため）。
+function aboveGradeKanjiIn(ch, word) {
+  var cur = srsCurGrade(ch); var out = [];
+  (word || "").split("").forEach(function (c) { if (!isKanjiC(c)) return; var g = (typeof KANJI_GRADE !== "undefined") ? KANJI_GRADE[c] : null; if (g && g > cur && out.indexOf(c) < 0) out.push(c); });
+  return out;
+}
 // 2026-10-14 漢字テストの出題対象学年：1年〜max(現学年,4年)。苦手・集中が少なくても既習＋3/4年の先取りで埋められるようにする。
 function srsTestGrades(ch) { var cur = srsCurGrade(ch); var a = []; for (var g = 1; g <= cur; g++) a.push(g); return a; } // 1年〜今の学年（前学年までに習った既習＋現学年。未習の上位学年は出さない）
 function childById(id) { for (var i = 0; i < CHILDREN.length; i++) if (CHILDREN[i].id === id) return CHILDREN[i]; return null; }
@@ -606,14 +619,22 @@ function composeKanjiTest(data, chId, date) {
   var srs = srsDayPreview(data, chId, date) || [];
   var focusItems = srs.filter(function (x) { return x.srsFocus; });
   var srsReview = srs.filter(function (x) { return !x.srsFocus; });
-  var mistaken = kanjiDailyQueue((data.kanjiList && data.kanjiList[chId]) || [], date);
+  var _chMG = childById(chId); // 2026-12-06 未習（現学年より上）の漢字を含む苦手リスト語はテストに出さない（保険：既存データ対策）
+  var _klMG = ((data.kanjiList && data.kanjiList[chId]) || []).filter(function (k) { return !_chMG || aboveGradeKanjiIn(_chMG, k.kanji).length === 0; });
+  var mistaken = kanjiDailyQueue(_klMG, date);
+  // 2026-12-06 同じ日に同じ漢字を2回出さない：集中・苦手・既習をまたいで漢字の重複を排除。
+  var _usedK = {};
+  var _qk = function (it) { if (it && it.srs && it.srsChar) return [it.srsChar]; return wordKanji((it && it.kanji) || ""); };
+  var _dedup = function (items, limit) { var out = []; for (var i = 0; i < items.length && out.length < limit; i++) { var ks = _qk(items[i]); if (ks.length) { var clash = false; for (var j = 0; j < ks.length; j++) { if (_usedK[ks[j]]) { clash = true; break; } } if (clash) continue; ks.forEach(function (c) { _usedK[c] = 1; }); } out.push(items[i]); } return out; };
   if (focusItems.length > 0) {
     var review = mistaken.concat(srsReview); // 復習は 苦手(間違えた漢字) を先に、その後 既習SRS
     var reserve = Math.min(review.length, Math.max(1, Math.round(cap * 0.2))); // 約2割を復習（復習が無ければ0）
     var fTake = Math.min(focusItems.length, cap - reserve);
-    return focusItems.slice(0, fTake).concat(review.slice(0, cap - fTake)).slice(0, cap);
+    var f = _dedup(focusItems, fTake);
+    var r = _dedup(review, cap - f.length);
+    return f.concat(r).slice(0, cap);
   }
-  return mistaken.concat(srsReview).slice(0, cap);
+  return _dedup(mistaken.concat(srsReview), cap);
 }
 // ===== 苦手漢字ノート（2026-09-07）: 何度も間違えた字を毎日ノートに一行書く練習。テストとは別。=====
 // 2026-11-03 例文の表示形：漢字版(example_kanji＝答えの語は平仮名・まわりは漢字)の漢字がすべて既習(known)なら漢字版を使う。1字でも未習なら平仮名版(example)にフォールバック（未習の漢字は出さない）。
@@ -737,7 +758,18 @@ function kanjiWeakList(data, chId, date, n) {
   n = Math.max(0, n || 0); if (!n) return [];
   var keys = kanjiWeakSelect(data, chId, date, n);
   var known = knownKanjiSet(data, chId, ch);
-  return keys.map(function (c) { var w = pickWordForChar(ch, c, date, known); return { kanji: c, score: 0, word: w.word, reading: w.reading, sentence: w.sentence }; });
+  // 2026-12-06 書き取りでも同じ語・同じ漢字を重複させない（別の苦手字が同じ熟語になる場合など）
+  var out = [], usedWord = {}, usedK = {};
+  keys.forEach(function (c) {
+    var w = pickWordForChar(ch, c, date, known);
+    var word = w.word || c;
+    if (usedWord[word]) return;
+    var ks = wordKanji(word); if (!ks.length) ks = [c];
+    for (var j = 0; j < ks.length; j++) { if (usedK[ks[j]]) return; }
+    usedWord[word] = 1; ks.forEach(function (k) { usedK[k] = 1; });
+    out.push({ kanji: c, score: 0, word: word, reading: w.reading, sentence: w.sentence });
+  });
+  return out;
 }
 
 // ===== 例文の多空欄化（2026-09-05）: 既習の語を空欄にし、漢字ごとに出題 =====
@@ -1275,6 +1307,7 @@ function WeekPlanCard(p) {
       if (!d.kanjiList[ch.id]) d.kanjiList[ch.id] = [];
       var now = Date.now();
       words.forEach(function (w, wi) {
+        if (aboveGradeKanjiIn(ch, w).length) return; // 2026-12-06 未習（現学年より上）の漢字を含む語はテスト対象リストに入れない
         var exists = d.kanjiList[ch.id].find(function (k) { return k.kanji === w && !k.completed; });
         if (!exists) d.kanjiList[ch.id].push({ id: "kl" + (now + wi), kanji: w, addedDate: dayDate, correctStreak: 0, completed: false });
       });
@@ -1297,8 +1330,10 @@ function WeekPlanCard(p) {
     if (!d.kanjiHistory[ch.id]) d.kanjiHistory[ch.id] = [];
     var known = knownKanjiSet(d, ch.id, ch);
     var now = Date.now();
-    var added = [], dup = [];
+    var added = [], dup = [], skipped = [];
     words.forEach(function (w, wi) {
+      var over = aboveGradeKanjiIn(ch, w); // 2026-12-06 未習（現学年より上）の漢字を含む語は出さない
+      if (over.length) { skipped.push(w + "（" + over.join("・") + "）"); return; }
       var exists = d.kanjiList[ch.id].find(function (k) { return k.kanji === w && !k.completed; });
       if (exists) { dup.push(w); return; }
       var item = { id: "kl" + (now + wi), kanji: w, addedDate: TD, correctStreak: 0, completed: false, wrong: 1 };
@@ -1314,6 +1349,7 @@ function WeekPlanCard(p) {
     var msg = "";
     if (added.length) msg = "追加しました：" + added.join("、");
     if (dup.length) msg += (msg ? " / " : "") + "すでにある：" + dup.join("、");
+    if (skipped.length) msg += (msg ? " / " : "") + "未習の漢字が入っているのでスキップ：" + skipped.join("、");
     setKanjiAddMsg(msg);
   };
   // 来週ぶんの事前プラン（週末に確認・微調整できる）
@@ -2840,6 +2876,7 @@ function TodayPlanCard(p) {
       if (!d.kanjiList[ch.id]) d.kanjiList[ch.id] = [];
       var now = Date.now();
       words.forEach(function (w, wi) {
+        if (aboveGradeKanjiIn(ch, w).length) return; // 2026-12-06 未習（現学年より上）の漢字を含む語はテスト対象リストに入れない
         var exists = d.kanjiList[ch.id].find(function (k) { return k.kanji === w && !k.completed; });
         if (!exists) {
           d.kanjiList[ch.id].push({ id: "kl" + (now + wi), kanji: w, addedDate: targetTD, correctStreak: 0, completed: false });
@@ -5196,7 +5233,7 @@ function TestsTab(p) {
 function KanjiTab(p) {
   var ch = p.ch, data = p.data, save = p.save, isP = p.isP;
   var history = (data.kanjiHistory && data.kanjiHistory[ch.id]) || [];
-  var allKanji = (data.kanjiList && data.kanjiList[ch.id]) || [];
+  var allKanji = ((data.kanjiList && data.kanjiList[ch.id]) || []).filter(function (k) { return aboveGradeKanjiIn(ch, k.kanji).length === 0; }); // 2026-12-06 未習（現学年より上）の漢字を含む語は苦手リスト・テストに出さない
   var active = allKanji.filter(function (k) { return isKanjiDue(k, TD); });
   var upcoming = allKanji.filter(function (k) { return !k.completed && k.addedDate && k.addedDate > TD; });
   var completed = allKanji.filter(function (k) { return k.completed; });
@@ -5281,7 +5318,8 @@ function KanjiTab(p) {
         if (newResults[qItem.id]) {
           item.correctStreak = (item.correctStreak || 0) + 1;
           if (item.correctStreak >= 2 && !item.completed) { item.completed = true; wordKanji(item.kanji || "").forEach(function (c) { srsGraduate(d, ch.id, c, gd); }); }
-        } else { item.correctStreak = 0; item.wrong = (item.wrong || 0) + 1; }
+          else { item.due = srsAddDays(gd, 3); } // 2026-12-06 正解（まだ定着前=2連続正解の途中）は3日休ませる＝正解した字が毎日出続けない
+        } else { item.correctStreak = 0; item.wrong = (item.wrong || 0) + 1; item.due = gd; } // 間違えたらすぐ復活（休みを解除）
       }
     });
     if (!d.todayChecks) d.todayChecks = {};
