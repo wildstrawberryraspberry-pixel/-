@@ -1036,7 +1036,11 @@ function weekPoolGen(ch, data, preTasks) {
   for (var d = 0; d < 5; d++) { // 月〜金のみ課題を割り当て（土日は積み残しを片づける日）
     tasks.push({ id: nid(), label: "スマイルゼミ", subject: "", action: "smile", estMin: 15, day: d });
     if (ch.id === "yuzuki") {
-      challenges.forEach(function (w) { var t = chalTask(w, d); if (t) tasks.push(t); });
+      // 2026-12-07 「毎日のドリル」3冊は毎日1冊だけ（日替わり・1回ぶん）に＝課題量を減らす。ほかのチャレンジ（進研ゼミ等）は従来どおり。
+      var mainichi = challenges.filter(function (w) { return (w.name || "").indexOf("毎日のドリル") >= 0; });
+      var otherChal = challenges.filter(function (w) { return (w.name || "").indexOf("毎日のドリル") < 0; });
+      otherChal.forEach(function (w) { var t = chalTask(w, d); if (t) tasks.push(t); });
+      if (mainichi.length) { for (var mi2 = 0; mi2 < mainichi.length; mi2++) { var mw = mainichi[(d + mi2) % mainichi.length]; var tm = chalTask(mw, d); if (tm) { tasks.push(tm); break; } } }
       if (kanjiDrill) { var t1 = pgTask(kanjiDrill, kanjiDrill.dailyPages || 2, "pages", d); if (t1) tasks.push(t1); }
       if (pitlist.length) { var pw = pitlist[d % pitlist.length]; var t2 = pgTask(pw, 2, "pit_pages", d); if (t2) tasks.push(t2); }
     } else {
