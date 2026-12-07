@@ -495,6 +495,11 @@ function kanjiDailyQueue(list, seedStr) {
 // ===== 既習漢字 定着SRS（2026-09-04 新設）=====
 var KANJI_CORPUS = {}; // {grade:{char:[{word,reading,type}]}} Supabaseのkanji_wordsから読み込み
 var SRS_INTERVALS = [0, 1, 3, 7, 14, 30]; var SRS_MASTER_BOX = 5;
+// 2026-12-07 子ごとの定着プラン。優珠綺は覚えても忘れやすいので、5連続正解まで毎日ドリル→その後1週/2週/3週/1か月と間隔をあけ、8連続正解で完全定着（他の子は従来：2連続で集中を外し約1か月あけ、5連続で定着）。
+function srsPlan(ch) {
+  if (ch && ch.id === "yuzuki") return { master: 8, focusRelease: 5, intervals: [0, 1, 1, 1, 1, 7, 14, 21, 30], releaseDue: null };
+  return { master: SRS_MASTER_BOX, focusRelease: 2, intervals: SRS_INTERVALS, releaseDue: 30 };
+}
 async function loadKanjiCorpus() {
   try {
     // 2026-09-22 修正：PostgREST既定の1000行上限だと高学年（4・5年）のコーパスが読み込まれず、
@@ -537,7 +542,8 @@ function srsSelect(d, chId, ch, date, roomLeft, exclude) {
   function sortTier(a, b) { if ((!!b.s.focus) - (!!a.s.focus)) return (!!b.s.focus) - (!!a.s.focus); if ((b.s.wrong || 0) !== (a.s.wrong || 0)) return (b.s.wrong || 0) - (a.s.wrong || 0); if ((a.s.box || 0) !== (b.s.box || 0)) return (a.s.box || 0) - (b.s.box || 0); return (a.s.due || "").localeCompare(b.s.due || ""); }
   var chosen = []; var i;
   // ① 今の単元（集中）＝最優先：due・newPerDay無視、毎日いちばん上に出す。2026-12-06 2回連続正解(box≥2)の字は毎日の集中からはずす＝約1か月あけて復習に回す（srsApplyでfocus解除＆due+30）。ここでも box<2 のみを対象にして既存データも即日反映。
-  var focusAll = collect(curGrade, true, false, true).filter(function (x) { return x.s.focus && (x.s.box || 0) < 2; }).sort(sortTier);
+  var _focusRel = srsPlan(ch).focusRelease; // 2026-12-07 集中（毎日最優先）を続ける連続正解回数。優珠綺=5連続まで毎日ドリル、他=2連続まで。
+  var focusAll = collect(curGrade, true, false, true).filter(function (x) { return x.s.focus && (x.s.box || 0) < _focusRel; }).sort(sortTier);
   // 2026-10-26 正解が続いている集中字（連続正解≥2で次の復習日がまだ先）は一旦お休み＝後ろへ。新出/間違え/復習日が来た集中字を先に出し、毎日いろんな字が出るように。
   var _srsRest = function (x) { return (x.s.box || 0) >= 2 && x.s.due && x.s.due > date; };
   var _focusMax = Math.max(1, Math.ceil(cap / 2)); // 2026-10-31 集中は毎日「半分」まで。残り枠を復習・新出にまわして毎日ちがう問題に（集中字が多くても日替わりで入れ替わる）。
@@ -586,7 +592,7 @@ function srsSelect(d, chId, ch, date, roomLeft, exclude) {
   var _known = knownKanjiSet(d, chId, ch);
   return chosen.map(function (x) { var w = pickWordForChar(ch, x.char, date + ":" + (x.s.seen || 0), _known); return { id: "srs:" + chId + ":" + x.char + ":" + date, kanji: w.word || x.char, reading: w.reading || "", sentence: w.sentence || "", srs: true, srsChar: x.char, srsType: "", srsGrade: x.grade, srsFocus: !!x.s.focus }; });
 }
-function srsApply(d, chId, srsChar, correct, date) { if (!d.kanjiSRS) d.kanjiSRS = {}; if (!d.kanjiSRS[chId]) d.kanjiSRS[chId] = {}; var s = d.kanjiSRS[chId][srsChar] || { box: 0, taught: true, focus: true, seen: 0, wrong: 0 }; s.seen = (s.seen || 0) + 1; if (correct) { s.box = Math.min(SRS_MASTER_BOX, (s.box || 0) + 1); if (s.box >= SRS_MASTER_BOX) s.focus = false; if (s.focus && s.box >= 2) { s.focus = false; s.due = srsAddDays(date, 30); d.kanjiSRS[chId][srsChar] = s; return d; } } else { s.box = 1; s.wrong = (s.wrong || 0) + 1; } s.due = srsAddDays(date, SRS_INTERVALS[Math.min(s.box, SRS_INTERVALS.length - 1)]); d.kanjiSRS[chId][srsChar] = s; return d; } // 2026-12-06 今の単元（集中）字も2回連続正解したら毎日の集中出題を終了し、約1か月あけて復習に回す（二度と出さないのではない）
+function srsApply(d, chId, srsChar, correct, date) { if (!d.kanjiSRS) d.kanjiSRS = {}; if (!d.kanjiSRS[chId]) d.kanjiSRS[chId] = {}; var P = srsPlan(childById(chId)); var s = d.kanjiSRS[chId][srsChar] || { box: 0, taught: true, focus: true, seen: 0, wrong: 0 }; s.seen = (s.seen || 0) + 1; if (correct) { s.box = Math.min(P.master, (s.box || 0) + 1); if (s.box >= P.master) { s.focus = false; } else if (s.focus && s.box >= P.focusRelease) { s.focus = false; if (P.releaseDue != null && s.box === P.focusRelease) { s.due = srsAddDays(date, P.releaseDue); d.kanjiSRS[chId][srsChar] = s; return d; } } } else { s.box = 1; s.wrong = (s.wrong || 0) + 1; } s.due = srsAddDays(date, P.intervals[Math.min(s.box, P.intervals.length - 1)]); d.kanjiSRS[chId][srsChar] = s; return d; } // 2026-12-07 子ごとの定着プラン（優珠綺=5連続まで毎日→1週/2週/3週/1か月→8連続で完全定着／他=2連続で集中解除&約1か月）
 function srsGraduate(d, chId, char, date) { if (!isKanjiC(char)) return d; if (!d.kanjiSRS) d.kanjiSRS = {}; if (!d.kanjiSRS[chId]) d.kanjiSRS[chId] = {}; var s = d.kanjiSRS[chId][char] || { box: 0, seen: 0, wrong: 0 }; s.taught = true; s.focus = false; s.box = 2; s.seen = Math.max(1, s.seen || 0); s.due = srsAddDays(date, SRS_INTERVALS[2]); d.kanjiSRS[chId][char] = s; return d; }
 function activeKanjiListSet(d, chId) { var s = {}; var list = (d.kanjiList && d.kanjiList[chId]) || []; list.forEach(function (k) { if (!k.completed) { wordKanji(k.kanji || "").forEach(function (c) { s[c] = 1; }); } }); return s; }
 function srsMark(d, chId, chars, mode, date) { if (!d.kanjiSRS) d.kanjiSRS = {}; if (!d.kanjiSRS[chId]) d.kanjiSRS[chId] = {}; (chars || []).forEach(function (c) { if (mode === "remove") { if (d.kanjiSRS[chId][c]) { d.kanjiSRS[chId][c].taught = false; d.kanjiSRS[chId][c].focus = false; } return; } var s = d.kanjiSRS[chId][c] || { box: 0, seen: 0, wrong: 0 }; s.taught = true; s.focus = (mode === "focus"); if (!s.due) s.due = date; d.kanjiSRS[chId][c] = s; }); return d; }
@@ -2333,6 +2339,67 @@ function PetTab(p) {
     </div>
   );
 }
+// 2026-12-07 がんばりカード：今日のゴール（終わりが見える＋ごほうび）＋今週のがんばり（ほめる）。優珠綺のやる気づけ用。
+function GambariCard(p) {
+  var ch = p.ch, data = p.data, save = p.save, isP = p.isP;
+  var weekKey = weekStartKey(TD);
+  var wp = (data.weekPlan && data.weekPlan[ch.id]) || null;
+  var tasks = (wp && wp.weekKey === weekKey && wp.tasks) || [];
+  var todayIdx = (NOW.getDay() + 6) % 7;
+  var isWeekend = todayIdx >= 5;
+  var doneToday = 0, remainToday = 0, weekPages = 0;
+  tasks.forEach(function (t) {
+    var dd = weekTaskDoneDate(data, ch.id, weekKey, t.id);
+    if (dd === TD) doneToday++;
+    if (!dd) { var day = (t.day == null ? 0 : t.day); if (isWeekend || day <= todayIdx) remainToday++; }
+    if (dd && t.pages) weekPages += t.pages;
+  });
+  var totalToday = doneToday + remainToday;
+  var allDone = totalToday > 0 && remainToday === 0;
+  var weekTests = 0; var wkDates = weekDatesOf(weekKey);
+  wkDates.forEach(function (ds) { var tc = data.todayChecks && data.todayChecks[ch.id] && data.todayChecks[ch.id][ds]; if (tc && tc["kanji_test"] && !tc["kanji_test_skipped"]) weekTests++; });
+  var learned = ((data.kanjiList && data.kanjiList[ch.id]) || []).filter(function (k) { return k.completed; }).length;
+  var reward = (data.goalReward && data.goalReward[ch.id]) || "おたのしみ";
+  var praises = ["よく がんばってるね！", "まいにち えらいね！", "すこしずつ できてるよ！", "その ちょうしだよ！", "きのうより パワーアップ！", "つづけてて すごい！"];
+  var praise = praises[dayIndexOf(TD) % praises.length];
+  const [rwEdit, setRwEdit] = useState(false);
+  const [rwVal, setRwVal] = useState(reward);
+  var saveReward = function () { var d = clone(data); if (!d.goalReward) d.goalReward = {}; d.goalReward[ch.id] = ((rwVal || "").trim().slice(0, 16)) || "おたのしみ"; save(d); setRwEdit(false); };
+  var dotN = Math.min(totalToday, 15);
+  return (
+    <div style={{ ...S.card, background: "linear-gradient(135deg,#FFF9E6,#FFF3F8)", border: "1.5px solid " + (ch.colorLight || "#FFE0B2") }}>
+      <div style={{ fontSize: 14, fontWeight: 800, color: ch.color, marginBottom: 8 }}>🌟 <Kid t={praise} ch={ch} data={data} on={!isP} /></div>
+      <div style={{ background: "#fff", borderRadius: 12, padding: 10, marginBottom: 8 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <span style={{ fontSize: 12, fontWeight: 800, color: "#6D4C41" }}>🎯 <Kid t={"きょうのゴール"} ch={ch} data={data} on={!isP} /></span>
+          <span style={{ fontSize: 11, color: "#999" }}>{doneToday}/{totalToday}</span>
+        </div>
+        {totalToday > 0 ? (
+          <div>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 6 }}>
+              {Array.apply(null, { length: dotN }).map(function (_, i) {
+                return <div key={i} style={{ width: 22, height: 22, borderRadius: 7, background: i < doneToday ? "#4CAF50" : "#eee", color: "#fff", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>{i < doneToday ? "✓" : ""}</div>;
+              })}
+            </div>
+            {allDone
+              ? <div style={{ fontSize: 13, fontWeight: 800, color: "#4CAF50" }}>🎉 <Kid t={"ぜんぶ できたね！ " + reward + " タイム！"} ch={ch} data={data} on={!isP} /></div>
+              : <div style={{ fontSize: 13, fontWeight: 700, color: ch.color }}><Kid t={"あと " + remainToday + "こ で " + reward + "！"} ch={ch} data={data} on={!isP} /></div>}
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: "#999" }}>🎉 <Kid t={"きょうの ぶんは おしまい！えらい！"} ch={ch} data={data} on={!isP} /></div>
+        )}
+        {isP && (rwEdit
+          ? <div style={{ display: "flex", gap: 6, marginTop: 8 }}><input autoComplete="off" value={rwVal} onChange={function (e) { setRwVal(e.target.value); }} placeholder="ごほうび（例：どうが）" style={{ ...S.input, flex: 1 }} /><button onClick={saveReward} style={{ ...S.smBtn, background: ch.color, color: "#fff" }}>保存</button></div>
+          : <button onClick={function () { setRwVal(reward); setRwEdit(true); }} style={{ fontSize: 10, color: "#aaa", background: "none", border: "none", cursor: "pointer", marginTop: 4, padding: 0, fontFamily: "inherit" }}>🎁 ごほうびを変える（いま：{reward}）</button>)}
+      </div>
+      <div style={{ display: "flex", gap: 6, justifyContent: "space-around", textAlign: "center" }}>
+        <div><div style={{ fontSize: 18, fontWeight: 900, color: ch.color }}>{weekPages}</div><div style={{ fontSize: 9, color: "#999" }}><Kid t={"今週のページ"} ch={ch} data={data} on={!isP} /></div></div>
+        <div><div style={{ fontSize: 18, fontWeight: 900, color: "#FB8C00" }}>{weekTests}</div><div style={{ fontSize: 9, color: "#999" }}><Kid t={"漢字テスト"} ch={ch} data={data} on={!isP} /></div></div>
+        <div><div style={{ fontSize: 18, fontWeight: 900, color: "#4CAF50" }}>{learned}</div><div style={{ fontSize: 9, color: "#999" }}><Kid t={"おぼえた ことば"} ch={ch} data={data} on={!isP} /></div></div>
+      </div>
+    </div>
+  );
+}
 function HomeTab(p) {
   var ch = p.ch, data = p.data, save = p.save, isP = p.isP, setTab = p.setTab;
   var isM = ch.mode === "managed";
@@ -2589,6 +2656,9 @@ function HomeTab(p) {
           <div style={{ fontSize: 12, color: "#7E57C2", marginTop: 6, lineHeight: 1.6 }}><Kid t={"きょうの学習はおやすみです。できなかったぶんは、また今度わけてやります。"} ch={ch} data={data} on={!isP} /></div>
           {isP && <button onClick={function () { setTodayRest(false); }} style={{ ...S.smBtn, background: "#7E57C2", color: "#fff", marginTop: 14 }}>おやすみを解除する</button>}
         </div>
+      )}
+      {!todayRest && ch.id === "yuzuki" && (
+        <GambariCard ch={ch} data={data} save={save} isP={isP} />
       )}
       {!todayRest && (ch.id === "eishi" || ch.id === "yuzuki") && (
         <WeekPlanCard ch={ch} data={data} save={save} isP={isP} />
@@ -5446,8 +5516,8 @@ function KanjiTab(p) {
         var srs = (data.kanjiSRS && data.kanjiSRS[ch.id]) || {};
         var st = srsSettings(data, ch.id);
         var hasCorpus = !!KANJI_CORPUS[cg];
-        var nTaught = 0, nFocus = 0, nMaster = 0;
-        chars.forEach(function (c) { var s = srs[c]; if (s && s.taught) { nTaught++; if (s.focus) nFocus++; if ((s.box || 0) >= SRS_MASTER_BOX) nMaster++; } });
+        var nTaught = 0, nFocus = 0, nMaster = 0; var _mb = srsPlan(ch).master; // 2026-12-07 定着＝子ごとの完全定着box（優珠綺=8連続）
+        chars.forEach(function (c) { var s = srs[c]; if (s && s.taught) { nTaught++; if (s.focus) nFocus++; if ((s.box || 0) >= _mb) nMaster++; } });
         function upd(fn) { var d = clone(data); fn(d); save(d); }
         function tap(c) { upd(function (d) { srsMark(d, ch.id, [c], srsMode, TD); }); }
         function setStv(k, v) { upd(function (d) { if (!d.kanjiSettings) d.kanjiSettings = {}; if (!d.kanjiSettings[ch.id]) d.kanjiSettings[ch.id] = {}; d.kanjiSettings[ch.id][k] = v; }); }
@@ -5485,7 +5555,7 @@ function KanjiTab(p) {
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 4, maxHeight: 220, overflowY: "auto", padding: 4, background: "#fafafa", borderRadius: 8 }}>
               {chars.map(function (c) {
-                var s = srs[c]; var taught = !!(s && s.taught); var focus = !!(s && s.focus); var master = !!(s && (s.box || 0) >= SRS_MASTER_BOX);
+                var s = srs[c]; var taught = !!(s && s.taught); var focus = !!(s && s.focus); var master = !!(s && (s.box || 0) >= _mb);
                 var bg = "#f0f0f0", col = "#bbb", bd = "1px solid #e5e5e5";
                 if (master) { bg = "#E8F5E9"; col = "#2E7D32"; bd = "1px solid #A5D6A7"; }
                 else if (focus) { bg = ch.color; col = "#fff"; bd = "1px solid " + ch.color; }
