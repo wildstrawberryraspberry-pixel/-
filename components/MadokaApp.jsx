@@ -618,6 +618,26 @@ function ensureSrsDay(d, chId, date) {
 }
 function srsDayPreview(data, chId, date) { var ch = childById(chId); if (!ch) return []; var cached = data.kanjiSrsDay && data.kanjiSrsDay[chId] && data.kanjiSrsDay[chId][date]; if (cached && !srsDayStale(cached)) return cached; return srsDayItems(data, chId, ch, date); }
 function effKanjiList(data, chId, date) { var base = (data.kanjiList && data.kanjiList[chId]) || []; var srs = srsDayPreview(data, chId, date); return base.concat(srs || []); }
+// 2026-12-16 丸付け待ち（実施済みだが未採点）のテストに出ている字を集める。採点が済むまで新しいテストに同じ字を出さない＝間違えた字を何度も書かせないため。
+function pendingTestChars(data, chId, beforeDate) {
+  var out = {};
+  var tcMap = (data.todayChecks && data.todayChecks[chId]) || {};
+  var cut = srsAddDays(beforeDate, -31);
+  Object.keys(tcMap).forEach(function (ds) {
+    if (ds >= beforeDate || ds < cut) return;
+    var t = tcMap[ds];
+    if (!(t && t["kanji_test"] && !t["kanji_graded"])) return; // 丸付け待ちの日だけ
+    var ids = (data.kanjiTestFrozen && data.kanjiTestFrozen[chId] && data.kanjiTestFrozen[chId][ds]) || [];
+    if (!ids.length) return;
+    var list = effKanjiList(data, chId, ds); var byId = {}; list.forEach(function (k) { byId[k.id] = k; });
+    ids.forEach(function (id) {
+      var it = byId[id];
+      if (it) { if (it.srs && it.srsChar) out[it.srsChar] = 1; wordKanji(it.kanji || "").forEach(function (c) { out[c] = 1; }); }
+      else if (typeof id === "string" && id.indexOf("srs:") === 0) { var p = id.split(":"); if (p[2]) out[p[2]] = 1; }
+    });
+  });
+  return out;
+}
 // 2026-10-18 その日の漢字テスト構成：集中(focus)があれば「集中メイン＋少し復習(苦手→既習)」、無ければ従来（苦手＋既習）。cap(=1日の問題数)で頭打ち。
 function composeKanjiTest(data, chId, date) {
   var st = srsSettings(data, chId);
@@ -629,7 +649,9 @@ function composeKanjiTest(data, chId, date) {
   var _klMG = ((data.kanjiList && data.kanjiList[chId]) || []).filter(function (k) { return !_chMG || aboveGradeKanjiIn(_chMG, k.kanji).length === 0; });
   var mistaken = kanjiDailyQueue(_klMG, date);
   // 2026-12-06 同じ日に同じ漢字を2回出さない：集中・苦手・既習をまたいで漢字の重複を排除。
-  var _usedK = {};
+  // 2026-12-16 さらに「丸付け待ち（実施済み・未採点）の字」も除外＝採点が済むまで同じ字を再出題しない（間違えた字を何度も書かせない）。
+  var _usedK = {}; var _pendK = pendingTestChars(data, chId, date);
+  Object.keys(_pendK).forEach(function (c) { _usedK[c] = 1; });
   var _qk = function (it) { if (it && it.srs && it.srsChar) return [it.srsChar]; return wordKanji((it && it.kanji) || ""); };
   var _dedup = function (items, limit) { var out = []; for (var i = 0; i < items.length && out.length < limit; i++) { var ks = _qk(items[i]); if (ks.length) { var clash = false; for (var j = 0; j < ks.length; j++) { if (_usedK[ks[j]]) { clash = true; break; } } if (clash) continue; ks.forEach(function (c) { _usedK[c] = 1; }); } out.push(items[i]); } return out; };
   if (focusItems.length > 0) {
@@ -1415,6 +1437,8 @@ function WeekPlanCard(p) {
   var kanjiDue = kanjiActive.length > 0 && !isWeekend; // 2026-08-21 土日は漢字テストを出さない
   var kanjiDone = !!(data.todayChecks && data.todayChecks[ch.id] && data.todayChecks[ch.id][TD] && data.todayChecks[ch.id][TD]["kanji_test"]);
   var kanjiGraded = !!(data.todayChecks && data.todayChecks[ch.id] && data.todayChecks[ch.id][TD] && data.todayChecks[ch.id][TD]["kanji_graded"]);
+  // 2026-12-16 今日のテストが出ないのが「丸付け待ちの字を除外したから」のとき、案内を出す（採点すれば次のテストが出る）。
+  var kanjiPendingGrade = !isWeekend && !kanjiDone && kanjiActive.length === 0 && Object.keys(pendingTestChars(data, ch.id, TD)).length > 0;
   var _noteSt = srsSettings(data, ch.id);
   var noteOn = (ch.id === "eishi" || ch.id === "yuzuki") && _noteSt.noteOn !== false && !todayRest && isKanjiTestDay(TD); // 2026-09-20 土日はノートを出さない（平日のみ）
   var noteFeatureOn = (ch.id === "eishi" || ch.id === "yuzuki") && _noteSt.noteOn !== false; // 2026-10-25 やり残し（過去分）は土日・お休みでも拾って出す（今日ぶんの新規ノートはnoteOnで平日のみのまま）
@@ -1668,6 +1692,12 @@ function WeekPlanCard(p) {
                 <button onClick={function () { var d = clone(data); freezeKanjiQ(d, ch.id, TD); save(d); setKanjiTestDate(TD); setKanjiTestIdx(0); }} style={{ ...S.smBtn, background: ch.color, color: "#fff" }}><Kid t={"問題を見る ▶"} ch={ch} data={data} on={!isP} /></button>
               </div>
             )}
+            {kanjiPendingGrade && kanjiTestIdx < 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 0", borderBottom: "1px solid #f3f3f3" }}>
+                <span style={{ fontSize: 16 }}>🖊️</span>
+                <div style={{ flex: 1, fontSize: 12, color: "#E65100", fontWeight: 700 }}>{isP ? "採点待ちのテストがあります。「漢字」タブで丸付けすると、次のテストが出ます。" : <Kid t={"まるつけが まだの テストが あるよ。おかあさんに まるつけ してもらうと、つぎの テストが でるよ！"} ch={ch} data={data} on={!isP} />}</div>
+              </div>
+            )}
             {kanjiTestIdx >= 0 && viewQ.length > 0 && (
               <div style={{ background: "#F8F9FF", borderRadius: 14, padding: 12, marginTop: 6, marginBottom: 6 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
@@ -1819,7 +1849,7 @@ function WeekPlanCard(p) {
               );
             })}
             {todayList.map(rowU)}
-            {todayList.length === 0 && !(kanjiDue && !kanjiDone) && <div style={{ fontSize: 11, color: "#bbb", padding: "6px 0" }}><Kid t={"今日のぶんはおわったよ！"} ch={ch} data={data} on={!isP} /></div>}
+            {todayList.length === 0 && !(kanjiDue && !kanjiDone) && !kanjiPendingGrade && <div style={{ fontSize: 11, color: "#bbb", padding: "6px 0" }}><Kid t={"今日のぶんはおわったよ！"} ch={ch} data={data} on={!isP} /></div>}
           </div>
           {laterList.length > 0 && (
             <div style={{ marginTop: 10 }}>
