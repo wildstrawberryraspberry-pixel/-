@@ -654,15 +654,32 @@ function composeKanjiTest(data, chId, date) {
   Object.keys(_pendK).forEach(function (c) { _usedK[c] = 1; });
   var _qk = function (it) { if (it && it.srs && it.srsChar) return [it.srsChar]; return wordKanji((it && it.kanji) || ""); };
   var _dedup = function (items, limit) { var out = []; for (var i = 0; i < items.length && out.length < limit; i++) { var ks = _qk(items[i]); if (ks.length) { var clash = false; for (var j = 0; j < ks.length; j++) { if (_usedK[ks[j]]) { clash = true; break; } } if (clash) continue; ks.forEach(function (c) { _usedK[c] = 1; }); } out.push(items[i]); } return out; };
+  var result;
   if (focusItems.length > 0) {
     var review = mistaken.concat(srsReview); // 復習は 苦手(間違えた漢字) を先に、その後 既習SRS
     var reserve = Math.min(review.length, Math.max(1, Math.round(cap * 0.2))); // 約2割を復習（復習が無ければ0）
     var fTake = Math.min(focusItems.length, cap - reserve);
     var f = _dedup(focusItems, fTake);
     var r = _dedup(review, cap - f.length);
-    return f.concat(r).slice(0, cap);
+    result = f.concat(r);
+  } else {
+    result = _dedup(mistaken.concat(srsReview), cap);
   }
-  return _dedup(mistaken.concat(srsReview), cap);
+  // 2026-12-17 丸付け待ちの字を除いて問題数が足りないとき、他の既習字で補充してcap(=10問)を保つ（採点待ちの字は出さないまま、テスト数は減らさない）。
+  if (result.length < cap) {
+    var _ch2 = childById(chId);
+    if (_ch2) {
+      var _extra = srsSelect(data, chId, _ch2, date, cap - result.length, _usedK) || [];
+      for (var _ei = 0; _ei < _extra.length && result.length < cap; _ei++) {
+        var _ks = _qk(_extra[_ei]); var _cl = false;
+        for (var _kj = 0; _kj < _ks.length; _kj++) { if (_usedK[_ks[_kj]]) { _cl = true; break; } }
+        if (_cl) continue;
+        _ks.forEach(function (c) { _usedK[c] = 1; });
+        result.push(_extra[_ei]);
+      }
+    }
+  }
+  return result.slice(0, cap);
 }
 // ===== 苦手漢字ノート（2026-09-07）: 何度も間違えた字を毎日ノートに一行書く練習。テストとは別。=====
 // 2026-11-03 例文の表示形：漢字版(example_kanji＝答えの語は平仮名・まわりは漢字)の漢字がすべて既習(known)なら漢字版を使う。1字でも未習なら平仮名版(example)にフォールバック（未習の漢字は出さない）。
