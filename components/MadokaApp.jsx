@@ -648,6 +648,16 @@ function composeKanjiTest(data, chId, date) {
   var _chMG = childById(chId); // 2026-12-06 未習（現学年より上）の漢字を含む苦手リスト語はテストに出さない（保険：既存データ対策）
   var _klMG = ((data.kanjiList && data.kanjiList[chId]) || []).filter(function (k) { return !_chMG || aboveGradeKanjiIn(_chMG, k.kanji).length === 0; });
   var mistaken = kanjiDailyQueue(_klMG, date);
+  // 2026-12-18 苦手字(kanjiList)の例文も「習った字は漢字・未習はひらがな」の混在表示にする（保存済みのひらがな文を上書き）。
+  if (_chMG) {
+    var _knMist = knownKanjiSet(data, chId, _chMG);
+    mistaken = mistaken.map(function (it) {
+      if (!it || it.srs) return it;
+      var mx = mixedExampleForWord(_chMG, it.kanji, _knMist);
+      if (mx != null && mx !== it.sentence) { var n = {}; for (var k in it) n[k] = it[k]; n.sentence = mx; return n; }
+      return it;
+    });
+  }
   // 2026-12-06 同じ日に同じ漢字を2回出さない：集中・苦手・既習をまたいで漢字の重複を排除。
   // 2026-12-16 さらに「丸付け待ち（実施済み・未採点）の字」も除外＝採点が済むまで同じ字を再出題しない（間違えた字を何度も書かせない）。
   var _usedK = {}; var _pendK = pendingTestChars(data, chId, date);
@@ -682,16 +692,53 @@ function composeKanjiTest(data, chId, date) {
   return result.slice(0, cap);
 }
 // ===== 苦手漢字ノート（2026-09-07）: 何度も間違えた字を毎日ノートに一行書く練習。テストとは別。=====
-// 2026-11-03 例文の表示形：漢字版(example_kanji＝答えの語は平仮名・まわりは漢字)の漢字がすべて既習(known)なら漢字版を使う。1字でも未習なら平仮名版(example)にフォールバック（未習の漢字は出さない）。
+// 2026-11-03 例文の表示形：漢字版(example_kanji＝答えの語は平仮名・まわりは漢字)。
+// 2026-12-18 改修：以前は未習漢字が1字でもあると文全体をひらがな版(example)にしていた＝優珠綺(小2)は
+//   ほぼ毎回「全部ひらがな」になっていた。これを、習った漢字は漢字のまま・未習の漢字（を含む連なり）だけ
+//   ひらがなにした「混在」例文に変更。ひらがな版(example)と漢字版(example_kanji)を突き合わせ、漢字の
+//   連なり(run)ごとに既習判定し、全部既習の連なりだけ漢字で残す（mixExampleKanji）。
+function mixExampleKanji(ek, ej, keep) {
+  if (!ek) return null;
+  var toks = [], i = 0, L = ek.length;
+  while (i < L) { var isK = isKanjiC(ek.charAt(i)); var s = i; while (i < L && isKanjiC(ek.charAt(i)) === isK) i++; toks.push({ k: isK, t: ek.slice(s, i) }); }
+  var hasK = toks.some(function (x) { return x.k; }); if (!hasK) return ek;
+  if (!ej) return null;
+  var out = "", pos = 0;
+  for (var ti = 0; ti < toks.length; ti++) {
+    var tk = toks[ti];
+    if (!tk.k) { var idx = ej.indexOf(tk.t, pos); if (idx < 0) return null; pos = idx + tk.t.length; out += tk.t; }
+    else {
+      var nxt = null; for (var u = ti + 1; u < toks.length; u++) { if (!toks[u].k) { nxt = toks[u].t; break; } }
+      var rEnd; if (nxt != null) { var ni = ej.indexOf(nxt, pos); if (ni < 0) return null; rEnd = ni; } else rEnd = ej.length;
+      var reading = ej.slice(pos, rEnd); var allK = true;
+      for (var c = 0; c < tk.t.length; c++) { if (!keep(tk.t.charAt(c))) { allK = false; break; } }
+      out += allK ? tk.t : reading; pos = rEnd;
+    }
+  }
+  return out;
+}
+function exampleKeepFn(tgt, known) { return function (c) { return !isKanjiC(c) || tgt[c] || (known && known[c]); }; }
 function pickExampleSentence(w, char, known) {
   var ek = (w && w.example_kanji || "").trim();
+  var ej = (w && w.example || "").trim();
   if (ek) {
     var tgt = {}; wordKanji((w && w.word) || "").forEach(function (k) { tgt[k] = 1; }); if (char) tgt[char] = 1;
+    var mixed = mixExampleKanji(ek, ej, exampleKeepFn(tgt, known));
+    if (mixed != null) return mixed;
     var ok = true;
     for (var si = 0; si < ek.length; si++) { var cc = ek.charAt(si); if (isKanjiC(cc) && !tgt[cc] && !(known && known[cc])) { ok = false; break; } }
     if (ok) return ek;
   }
-  return (w && w.example) || "";
+  return ej || "";
+}
+// 2026-12-18 苦手リスト(kanjiList)の語は保存時のひらがな例文(example)を持つため、テスト用にコーパスから
+//   漢字版を引き直して混在例文を作る。コーパスに無い語はnull（＝保存済みの文をそのまま使う）。
+function mixedExampleForWord(ch, word, known) {
+  var info = corpusWordInfo(ch, word); if (!info) return null;
+  var ek = (info.example_kanji || "").trim(); if (!ek) return null;
+  var ej = (info.example || "").trim();
+  var tgt = {}; wordKanji(word).forEach(function (k) { tgt[k] = 1; });
+  return mixExampleKanji(ek, ej, exampleKeepFn(tgt, known));
 }
 function pickWordForChar(ch, char, seed, known) {
   var grades = [srsCurGrade(ch)].concat(srsPriorGrades(ch));
@@ -728,10 +775,10 @@ function corpusWordInfo(ch, word) {
     var m = KANJI_CORPUS[grades[i]]; if (!m) continue;
     for (var ci = 0; ci < chars.length; ci++) {
       var ws = m[chars[ci]]; if (!ws) continue;
-      for (var wi = 0; wi < ws.length; wi++) { if (ws[wi].word === word) return { reading: ws[wi].reading || "", example: ws[wi].example || "" }; }
+      for (var wi = 0; wi < ws.length; wi++) { if (ws[wi].word === word) return { reading: ws[wi].reading || "", example: ws[wi].example || "", example_kanji: ws[wi].example_kanji || "" }; }
     }
   }
-  for (var g in KANJI_CORPUS) { var mm = KANJI_CORPUS[g]; for (var cc in mm) { var arr = mm[cc]; for (var ai = 0; ai < arr.length; ai++) { if (arr[ai].word === word) return { reading: arr[ai].reading || "", example: arr[ai].example || "" }; } } }
+  for (var g in KANJI_CORPUS) { var mm = KANJI_CORPUS[g]; for (var cc in mm) { var arr = mm[cc]; for (var ai = 0; ai < arr.length; ai++) { if (arr[ai].word === word) return { reading: arr[ai].reading || "", example: arr[ai].example || "", example_kanji: arr[ai].example_kanji || "" }; } } }
   return null;
 }
 // 2026-09-21 日付→通し日数（決定的・端末非依存）。にがて漢字ノートの日替わりローテーションに使う。
