@@ -860,7 +860,13 @@ function freezeKanjiQ(d, chId, date) {
   var _cur = d.kanjiTestFrozen[chId][date];
   var _staleFrozen = Array.isArray(_cur) && _cur.some(function (id) { return typeof id === "string" && id.indexOf("|") >= 0; }); // 旧展開id → 作り直す
   if (!_cur || !_cur.length || _staleFrozen) {
-    d.kanjiTestFrozen[chId][date] = composeKanjiTest(d, chId, date).map(function (k) { return k.id; });
+    var _composed = composeKanjiTest(d, chId, date);
+    // 2026-12-18 補充したSRS字も当日キャッシュ(kanjiSrsDay)に保存してから凍結＝凍結IDが解決できるように（補充分が消えて問題数が減るのを防ぐ）。
+    if (!d.kanjiSrsDay) d.kanjiSrsDay = {}; if (!d.kanjiSrsDay[chId]) d.kanjiSrsDay[chId] = {};
+    var _sd = d.kanjiSrsDay[chId][date] || []; var _have = {}; _sd.forEach(function (k) { if (k && k.id) _have[k.id] = 1; });
+    _composed.forEach(function (it) { if (it && it.srs && it.id && !_have[it.id]) { _sd.push({ id: it.id, srs: true, srsChar: it.srsChar, kanji: it.kanji, reading: it.reading, sentence: it.sentence || "", srsType: it.srsType || "", srsGrade: it.srsGrade, srsFocus: !!it.srsFocus }); _have[it.id] = 1; } });
+    d.kanjiSrsDay[chId][date] = _sd;
+    d.kanjiTestFrozen[chId][date] = _composed.map(function (k) { return k.id; });
   }
   return d.kanjiTestFrozen[chId][date];
 }
