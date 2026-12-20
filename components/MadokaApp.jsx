@@ -40,10 +40,20 @@ function getToday() {
 var NOW = new Date();
 var TD = getToday().td;
 var TDI = getToday().tdi;
-// 2026-08-21 チャレンジの「○月号」表示。issueMonth 未設定なら今月を既定にする。
+// 2026-08-21 チャレンジの「○月号」表示。
+// 2026-12-20 修正：issueMonth 未設定のとき今月を自動で付け足さない（勝手に「12月号」になる不具合）。
+//   issueMonth が明示されているときだけ「○月号」を表示する（名前に「11月号」等が入っている場合は名前側で表示される）。
 var CUR_MONTH = parseInt(String(TD).slice(5, 7), 10) || 1;
-function chalMonth(wb) { var m = parseInt(wb && wb.issueMonth, 10); return (m >= 1 && m <= 12) ? m : CUR_MONTH; }
-function chalTag(wb) { if (wb && wb.monthly === false) return ""; return chalMonth(wb) + "月号"; }
+function chalMonth(wb) { var m = parseInt(wb && wb.issueMonth, 10); return (m >= 1 && m <= 12) ? m : 0; }
+function chalTag(wb) { if (wb && wb.monthly === false) return ""; var m = chalMonth(wb); return m ? (m + "月号") : ""; }
+// 2026-12-20 号の繰り上げ（次号の第1回へ）。issueMonth があれば+1、名前に「N月号」があればその数字も+1。回・テストはリセット。
+function rolloverChallengeWb(wb) {
+  if (!wb) return;
+  wb.doneNums = []; wb.doneUnits = 0; wb.testDone = false;
+  var m = parseInt(wb.issueMonth, 10);
+  if (m >= 1 && m <= 12) wb.issueMonth = (m % 12) + 1;
+  if (wb.name && /(\d+)\s*月号/.test(wb.name)) { wb.name = wb.name.replace(/(\d+)\s*月号/, function (_s, mm) { return ((parseInt(mm, 10) % 12) + 1) + "月号"; }); }
+}
 // 2026-08-22 チャレンジの「回ごと」完了管理（飛ばし対応）。doneNums=完了した回番号の配列。doneUnits は互換のため件数を同期。
 function chalDoneNums(wb) { if (wb && wb.doneNums && wb.doneNums.length !== undefined) return wb.doneNums; var a = []; var du = (wb && wb.doneUnits) || 0; for (var i = 1; i <= du; i++) a.push(i); return a; }
 // 2026-09-21 前方進行に変更：やった回の最大＋1から次を探す（飛ばした古い回を毎日むし返さない）。
@@ -231,6 +241,18 @@ export default function App() {
         // 2026-08-22 チャレンジを回ごと管理へ移行：doneNums 未設定なら連番[1..doneUnits]で初期化
         ["daigo", "eishi", "yuzuki", "yukino"].forEach(function (cid) { var arr = (p.workbooks && p.workbooks[cid]) || []; arr.forEach(function (w) { if (w && w.type === "challenge" && !(w.doneNums && w.doneNums.length !== undefined)) { var a = []; for (var i = 1; i <= (w.doneUnits || 0); i++) a.push(i); w.doneNums = a; } }); });
         ["daigo", "eishi", "yuzuki", "yukino"].forEach(function (cid) { var arrP = (p.workbooks && p.workbooks[cid]) || []; arrP.forEach(function (w) { if (w && w.type === "pages" && !w.deferred) w.deferred = []; }); });
+        // 2026-12-20 テスト完了(_rollPending)したチャレンジ号が全回＋テスト完了していれば、次号の第1回へ自動繰り上げ。
+        //   フラグが付いた「今回完了したもの」だけを対象にするので、過去に完了して放置された古い号は動かさない。
+        ["daigo", "eishi", "yuzuki", "yukino"].forEach(function (cid) {
+          var arrR = (p.workbooks && p.workbooks[cid]) || [];
+          arrR.forEach(function (w) {
+            if (w && w.type === "challenge" && w._rollPending) {
+              var done = (w.doneNums && w.doneNums.length) || w.doneUnits || 0;
+              if (w.monthly !== false && w.hasTest && w.testDone && done >= (w.totalUnits || 0)) rolloverChallengeWb(w);
+              delete w._rollPending;
+            }
+          });
+        });
         return p;
       }
     } catch (e) { /* ignore */ }
@@ -1247,7 +1269,7 @@ function WeekPlanCard(p) {
       var wb = d.workbooks[ch.id].find(function (w) { return w.id === t.wbId; });
       if (wb) {
         if (t.action === "unit") { var _un = t.unitNo || nextUnitNum(wb) || ((wb.doneUnits || 0) + 1); markUnitDone(wb, _un); wbChallengeUndo = { wbId: t.wbId, wbAction: "unit", unitNo: _un }; }
-        else if (t.action === "test") { wb.testDone = true; wbChallengeUndo = { wbId: t.wbId, wbAction: "test" }; }
+        else if (t.action === "test") { wb.testDone = true; wb._rollPending = true; wbChallengeUndo = { wbId: t.wbId, wbAction: "test" }; }
         else if ((t.action === "pages" || t.action === "pit_pages") && t.pages) { wb.donePages = Math.min(wb.totalPages || 0, (wb.donePages || 0) + t.pages); wbAdvance = { wbId: t.wbId, pages: t.pages }; }
       }
     }
@@ -2620,7 +2642,7 @@ function HomeTab(p) {
     } else if (item.action === "test") {
       checkKey = "chaltest_" + item.wbId;
       var wb2 = (d.workbooks[ch.id] || []).find(function (w) { return w.id === item.wbId; });
-      if (wb2) wb2.testDone = true;
+      if (wb2) { wb2.testDone = true; wb2._rollPending = true; }
     } else if (item.action === "pages") {
       checkKey = "kanji";
       var wb3 = (d.workbooks[ch.id] || []).find(function (w) { return w.id === item.wbId; });
@@ -3131,7 +3153,7 @@ function TodayPlanCard(p) {
         if (item.wbAction === "unit") {
           markUnitDone(target, item.unitNo || nextUnitNum(target) || ((target.doneUnits || 0) + 1));
         } else if (item.wbAction === "test") {
-          target.testDone = true;
+          target.testDone = true; target._rollPending = true;
         } else if (item.pages && (item.wbAction === "pages" || item.wbAction === "pit_pages" || !item.wbAction)) {
           target.donePages = Math.min(target.totalPages || 0, (target.donePages || 0) + item.pages);
         }
@@ -3868,14 +3890,14 @@ function WorkbooksTab(p) {
   var resetChallenge = function (wbId) {
     var d = clone(data);
     var target = d.workbooks[ch.id].find(function (w) { return w.id === wbId; });
-    if (target) { target.doneUnits = 0; target.doneNums = []; target.testDone = false; var _m = parseInt(target.issueMonth, 10); if (!(_m >= 1 && _m <= 12)) _m = CUR_MONTH; target.issueMonth = (_m % 12) + 1; }
+    if (target) { rolloverChallengeWb(target); }
     save(d);
   };
   var addChallenge = function () {
     if (!chalName.trim()) return;
     var d = clone(data);
     if (!d.workbooks[ch.id]) d.workbooks[ch.id] = [];
-    d.workbooks[ch.id].push({ id: "wb_c" + Date.now(), name: chalName.trim(), subject: chalSubj, type: "challenge", totalUnits: parseInt(chalUnits) || 5, doneUnits: 0, hasTest: chalHasTest, testDone: false, minPerUnit: parseInt(chalMin) || 15, priority: "high", monthly: chalMonthly });
+    d.workbooks[ch.id].push({ id: "wb_c" + Date.now(), name: chalName.trim(), subject: chalSubj, type: "challenge", totalUnits: parseInt(chalUnits) || 5, doneUnits: 0, hasTest: chalHasTest, testDone: false, minPerUnit: parseInt(chalMin) || 15, priority: "high", monthly: chalMonthly, issueMonth: chalMonthly ? CUR_MONTH : undefined });
     save(d);
     setChalName(""); setChalUnits("5"); setChalMin("15"); setChalHasTest(true); setChalMonthly(true); setShowAddChal(false);
   };
@@ -4496,7 +4518,7 @@ function ReviewTab(p) {
       var target = d.workbooks[ch.id].find(function (w) { return w.id === wbId; });
       if (target) {
         if (wbAction === "unit") { markUnitDone(target, _chalNo); wbChallengeUndo = { wbId: wbId, wbAction: "unit", unitNo: _chalNo }; }
-        else if (wbAction === "test") { target.testDone = true; wbChallengeUndo = { wbId: wbId, wbAction: "test" }; }
+        else if (wbAction === "test") { target.testDone = true; target._rollPending = true; wbChallengeUndo = { wbId: wbId, wbAction: "test" }; }
         else if (wbAction === "pages") { target.donePages = Math.min(target.totalPages || 0, (target.donePages || 0) + pages); wbAdvance = { wbId: wbId, pages: pages }; }
       }
     }
