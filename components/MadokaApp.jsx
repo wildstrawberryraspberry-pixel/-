@@ -1173,6 +1173,32 @@ function weekPoolGen(ch, data, preTasks) {
 }
 // 😴 お休み設定（子どもごと）: data.restDays[chId][YYYY-MM-DD] = true。旅行など事前に学習できない日を休みにでき、その日はタスクを出さず翌日以降に自動で回す。
 function isRestDay(data, chId, ds) { return !!(data && data.restDays && data.restDays[chId] && data.restDays[chId][ds]); }
+// 2026-12-27 冬休みなどの「毎日が学習日・休みの日向けの軽めの量」モード。
+//   data.breakMode = { on:true, start:"YYYY-MM-DD", end:"YYYY-MM-DD", rest:[...完全休みの日] }。
+//   期間内（start〜end）は曜日を無視して毎日が学習日。rest の日だけ完全休み。範囲外は従来どおり。
+function breakCfg(data) { var b = data && data.breakMode; if (!b || !b.on || !b.start || !b.end) return null; return b; }
+function inBreak(data, ds) { var b = breakCfg(data); return !!(b && ds >= b.start && ds <= b.end); }
+function isBreakRest(data, ds) { var b = breakCfg(data); return !!(b && ds >= b.start && ds <= b.end && (b.rest || []).indexOf(ds) >= 0); }
+function isBreakStudy(data, ds) { return inBreak(data, ds) && !isBreakRest(data, ds); }
+// 休みの日の「今日のやること」（標準メニュー）：スマイルゼミ＋1冊ぶん（優珠綺=毎日のドリル／英志=チャレンジ）。漢字テストは別枠で毎日表示。
+function buildBreakTodayList(ch, data, date) {
+  var wbs = (data.workbooks && data.workbooks[ch.id]) || [];
+  var di = dayIndexOf(date);
+  var wk = weekStartKey(date);
+  var mk = function (t) { return { t: t, doneDate: weekTaskDoneDate(data, ch.id, wk, t.id) }; };
+  var out = [mk({ id: "brk_smile_" + date, label: "スマイルゼミ", subject: "", action: "smile", estMin: 15, day: 0 })];
+  var pool;
+  if (ch.id === "yuzuki") pool = wbs.filter(function (w) { return w.type === "challenge" && (w.name || "").indexOf("毎日のドリル") >= 0; });
+  else pool = wbs.filter(function (w) { return w.type === "challenge" && (w.name || "").indexOf("毎日のドリル") < 0; });
+  var n = pool.length, cand = null;
+  for (var i = 0; i < n; i++) { var w = pool[(di + i) % n]; if (nextUnitNum(w) || (w.hasTest && !w.testDone)) { cand = w; break; } }
+  if (cand) {
+    var nu = nextUnitNum(cand);
+    if (nu) out.push(mk({ id: "brk_unit_" + cand.id + "_" + date, label: cand.name + " " + chalTag(cand) + " 第" + nu + "回", subject: cand.subject, action: "unit", wbId: cand.id, unitNo: nu, estMin: cand.minPerUnit || 15, day: 0 }));
+    else out.push(mk({ id: "brk_test_" + cand.id + "_" + date, label: cand.name + " " + chalTag(cand) + " テスト", subject: cand.subject, action: "test", wbId: cand.id, estMin: cand.minPerUnit || 15, day: 0 }));
+  }
+  return out;
+}
 function WeekPlanCard(p) {
   var ch = p.ch, data = p.data, save = p.save, isP = p.isP;
   const [showAhead, setShowAhead] = useState(false);
@@ -1224,7 +1250,9 @@ function WeekPlanCard(p) {
   // 😴 お休みの平日は「学習できる日」から除外して、旅行日ぶんを他の平日に自動で寄せる。
   var restSet = (data.restDays && data.restDays[ch.id]) || {};
   var weekDates = weekDatesOf(weekKey);
-  var todayRest = !!restSet[TD];
+  var _breakStudy = isBreakStudy(data, TD); // 2026-12-27 冬休みなどの学習日（曜日無視・軽め）
+  var _inBreak = inBreak(data, TD);
+  var todayRest = !!restSet[TD] || isBreakRest(data, TD);
   var isWeekend = todayIdx >= 5;
   var studyWeekdaysLeft = 0;
   for (var _wd = todayIdx; _wd <= 4; _wd++) { if (!restSet[weekDates[_wd]]) studyWeekdaysLeft++; }
@@ -1238,11 +1266,14 @@ function WeekPlanCard(p) {
   var future = undone.filter(function (x) { return (x.t.day == null ? 0 : x.t.day) > todayIdx; });
   var extra = Math.max(0, stillNeed - dueToday.length);
   // 土日は積み残しをすべて今日のやることに（新規割り当てはしない）。お休みの日はタスクを出さない。
-  var todayList = todayRest ? [] : (isWeekend ? undone.slice() : dueToday.concat(future.slice(0, extra)));
-  var laterList = todayRest ? undone.slice() : (isWeekend ? [] : future.slice(extra));
+  var todayList = todayRest ? [] : (_breakStudy ? buildBreakTodayList(ch, data, TD) : (isWeekend ? undone.slice() : dueToday.concat(future.slice(0, extra))));
+  var laterList = todayRest ? (_inBreak ? [] : undone.slice()) : (_breakStudy ? [] : (isWeekend ? [] : future.slice(extra)));
   var bonusGot = !!(data.weekBonus && data.weekBonus[ch.id] && data.weekBonus[ch.id][weekKey]);
   var advice = null, adviceBg = "#FFFDE7", adviceColor = "#8a6d00";
-  if (totalCount > 0) {
+  if (_breakStudy) {
+    if (todayList.length === 0) { advice = "⛄ 冬休みモード：今日の学習はおわったよ！（漢字テストもやろうね）"; adviceBg = "#E8F5E9"; adviceColor = "#2E7D32"; }
+    else { advice = "⛄ 冬休みモード：今日はあと" + todayList.length + "個だよ。むりなく続けよう！"; adviceBg = "#E1F5FE"; adviceColor = "#0277BD"; }
+  } else if (totalCount > 0) {
     if (doneCount >= totalCount) { advice = "🎉 今週のタスク、ぜんぶ終わったよ！すごい！"; adviceBg = "#E8F5E9"; adviceColor = "#2E7D32"; }
     else if (isWeekend) { advice = "⏰ 平日にできなかったぶんだよ。土日でのこり" + undone.length + "個をやろう！"; adviceBg = "#FFF3E0"; adviceColor = "#E65100"; }
     else if (todayList.length === 0) { advice = "✨ 今日のぶんはおわったよ！この調子で平日に全部おわると土曜にボーナス5ポイント！"; adviceBg = "#E8F5E9"; adviceColor = "#2E7D32"; }
@@ -1526,13 +1557,13 @@ function WeekPlanCard(p) {
   var doneList = info.filter(function (x) { return x.doneDate; });
   // 漢字テスト（毎日の習慣。週カードの「今日のやること」に統合表示）
   var kanjiActive = readKanjiQ(data, ch.id, TD);
-  var kanjiDue = kanjiActive.length > 0 && !isWeekend; // 2026-08-21 土日は漢字テストを出さない
+  var kanjiDue = kanjiActive.length > 0 && !todayRest && (_breakStudy || (!_inBreak && !isWeekend)); // 2026-08-21 土日は漢字テストなし／2026-12-27 冬休みは毎日(完全休み除く)出す
   var kanjiDone = !!(data.todayChecks && data.todayChecks[ch.id] && data.todayChecks[ch.id][TD] && data.todayChecks[ch.id][TD]["kanji_test"]);
   var kanjiGraded = !!(data.todayChecks && data.todayChecks[ch.id] && data.todayChecks[ch.id][TD] && data.todayChecks[ch.id][TD]["kanji_graded"]);
   // 2026-12-16 今日のテストが出ないのが「丸付け待ちの字を除外したから」のとき、案内を出す（採点すれば次のテストが出る）。
   var kanjiPendingGrade = !isWeekend && !kanjiDone && kanjiActive.length === 0 && Object.keys(pendingTestChars(data, ch.id, TD)).length > 0;
   var _noteSt = srsSettings(data, ch.id);
-  var noteOn = (ch.id === "eishi" || ch.id === "yuzuki") && _noteSt.noteOn !== false && !todayRest && isKanjiTestDay(TD); // 2026-09-20 土日はノートを出さない（平日のみ）
+  var noteOn = (ch.id === "eishi" || ch.id === "yuzuki") && _noteSt.noteOn !== false && !todayRest && isKanjiTestDay(TD) && !_inBreak; // 2026-09-20 土日はノートを出さない（平日のみ）／2026-12-27 冬休みは書き取りノートを出さない（軽め）
   var noteFeatureOn = (ch.id === "eishi" || ch.id === "yuzuki") && _noteSt.noteOn !== false; // 2026-10-25 やり残し（過去分）は土日・お休みでも拾って出す（今日ぶんの新規ノートはnoteOnで平日のみのまま）
   var _noteCustAll = (data.kanjiNoteCustom && data.kanjiNoteCustom[ch.id]) || null;
   if (Array.isArray(_noteCustAll)) _noteCustAll = null;
@@ -2531,7 +2562,7 @@ function HomeTab(p) {
   var studyMin = Math.floor(todayStudySec / 60);
   var timeLimit = ch.id === "eishi" ? 50 : 0; // 50min limit for eishi
   // Build today's plan from workbooks
-  var todayRest = isRestDay(data, ch.id, TD);
+  var todayRest = isRestDay(data, ch.id, TD) || isBreakRest(data, TD); // 2026-12-27 冬休みの完全休みの日も休み扱い
   var setTodayRest = function (on) {
     var d = clone(data);
     if (!d.restDays) d.restDays = {};
