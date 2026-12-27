@@ -5052,6 +5052,7 @@ function TestsTab(p) {
   const [addRank, setAddRank] = useState("");
   const [addRankTotal, setAddRankTotal] = useState("");
   const [detail, setDetail] = useState(null);
+  const [listSubj, setListSubj] = useState(""); // 2026-12-27 テスト一覧の科目フィルタ（""=テスト別／科目名=科目別一覧）
   const [showSubjAdd, setShowSubjAdd] = useState(false);
   const [newSubj, setNewSubj] = useState("");
   const [showTypeAdd, setShowTypeAdd] = useState(false);
@@ -5402,7 +5403,56 @@ function TestsTab(p) {
       {sorted.length > 0 && (
         <div style={S.card}>
           <div style={S.cardTitle}>📋 テスト一覧</div>
-          {sorted.map(function (rec) {
+          {/* 2026-12-27 科目フィルタ：すべて（テスト別）／科目名（科目別一覧） */}
+          {(function () {
+            var subjWith = allSubjects.filter(function (s) { return records.some(function (r) { return r.scores && r.scores[s] != null && !isNaN(r.scores[s]); }); });
+            if (subjWith.length < 1) return null;
+            var chip = function (key, label) {
+              var on = listSubj === key;
+              return <button key={"lf_" + key} onClick={function () { setListSubj(key); }} style={{ padding: "4px 10px", borderRadius: 14, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 11, fontWeight: 800, background: on ? ch.color : "#f0f0f0", color: on ? "#fff" : "#666" }}>{label}</button>;
+            };
+            return (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginBottom: 10 }}>
+                {chip("", "すべて")}
+                {subjWith.map(function (s) { return chip(s, SUBJ_EMOJI(s) + s); })}
+              </div>
+            );
+          })()}
+          {/* 科目別一覧 */}
+          {listSubj !== "" && (function () {
+            var subj = listSubj; var scol = SUBJ_COLOR(subj);
+            var chrono = records.filter(function (r) { return r.scores && r.scores[subj] != null && !isNaN(r.scores[subj]); }).slice().sort(function (a, b) { return a.date > b.date ? 1 : a.date < b.date ? -1 : 0; });
+            if (!chrono.length) return <div style={{ fontSize: 12, color: "#bbb", padding: "8px 0" }}>この教科の記録はまだありません。</div>;
+            var scs = chrono.map(function (r) { return r.scores[subj]; });
+            var best = Math.max.apply(null, scs); var avg = Math.round(scs.reduce(function (s, x) { return s + x; }, 0) / scs.length);
+            var en = chrono.map(function (r, i) { return { r: r, sc: r.scores[subj], delta: i > 0 ? (r.scores[subj] - chrono[i - 1].scores[subj]) : null, isBest: r.scores[subj] === best }; });
+            var disp = en.slice().reverse();
+            return (
+              <div>
+                <div style={{ display: "flex", gap: 12, alignItems: "center", fontSize: 11, color: "#888", marginBottom: 8, paddingBottom: 6, borderBottom: "1px solid #f0f0f0" }}>
+                  <span>🏆 自己ベスト <b style={{ color: scol, fontSize: 15 }}>{best}</b>点</span>
+                  <span>平均 <b style={{ color: "#555", fontSize: 13 }}>{avg}</b>点</span>
+                  <span>{chrono.length}回</span>
+                </div>
+                {disp.map(function (e) {
+                  var sc = e.sc; var color = sc >= 80 ? "#4CAF50" : sc >= 60 ? "#FF9800" : "#E53935";
+                  return (
+                    <div key={"ls_" + e.r.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 0", borderBottom: "1px solid #f7f7f7" }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 700, color: "#333" }}>{e.isBest ? "👑 " : ""}{e.r.name}{testTypes.length > 1 ? <span style={{ fontSize: 10, color: "#999", marginLeft: 6 }}>{e.r.type}</span> : null}</div>
+                        <div style={{ fontSize: 10, color: "#bbb" }}>{dl(e.r.date)}</div>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {deltaChip(e.delta)}
+                        <div style={{ fontSize: 20, fontWeight: 900, color: color, minWidth: 40, textAlign: "right" }}>{sc}<span style={{ fontSize: 10, color: "#ccc" }}>点</span></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+          {listSubj === "" && sorted.map(function (rec) {
             var isOpen = detail === rec.id;
             return (
               <div key={rec.id} style={{ borderBottom: "1px solid #f5f5f5", padding: "10px 0" }}>
